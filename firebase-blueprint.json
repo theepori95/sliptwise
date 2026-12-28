@@ -1,0 +1,197 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile isolated to the authenticated owner.",
+      "type": "object",
+      "properties": {
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name shown inside roommate groups."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160,
+          "description": "Account email address (owner-only read)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of account creation."
+        }
+      },
+      "required": ["displayName", "email", "createdAt"]
+    },
+    "Group": {
+      "title": "Group",
+      "description": "Shared household or trip expense group using integer INR paise. Balances are never stored.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Group name."
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["INR"],
+          "description": "Single currency per group, default INR."
+        },
+        "inviteCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9]+$",
+          "description": "Short shareable invite code."
+        },
+        "adminUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID of the group creator/admin."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list (max 25) of current member UIDs for query enforcement."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["name", "currency", "inviteCode", "adminUid", "memberUids", "createdAt", "updatedAt"]
+    },
+    "InviteCodeLookup": {
+      "title": "InviteCodeLookup",
+      "description": "Exact-match lookup document mapping an invite code to its groupId without exposing group list queries.",
+      "type": "object",
+      "properties": {
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "adminUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["groupId", "adminUid", "createdAt"]
+    },
+    "GroupMember": {
+      "title": "GroupMember",
+      "description": "Membership record for a roommate inside a group.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "member"]
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["name", "role", "joinedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "An expense or partial settlement stored in integer paise. All balances derive from this subcollection.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["expense", "settlement"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "amountPaise": {
+          "type": "integer",
+          "description": "Positive integer amount in paise (₹10.50 = 1050)."
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "ISO calendar date YYYY-MM-DD."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["food", "rent", "travel", "utilities", "other"]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "payerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "splits": {
+          "type": "array",
+          "description": "List of { uid, paise } objects whose paise sum equals amountPaise."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["type", "title", "amountPaise", "date", "category", "note", "payerUid", "splits", "createdByUid", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private profile documents readable and writable only by the owning user."
+    },
+    "/inviteCodes/{code}": {
+      "schema": { "$ref": "#/entities/InviteCodeLookup" },
+      "description": "Point-lookup invite codes allowing authenticated roommates to discover a groupId without listing all groups."
+    },
+    "/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/Group" },
+      "description": "Roommate expense groups accessible only to members listed in memberUids."
+    },
+    "/groups/{groupId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/GroupMember" },
+      "description": "Member directory and role records governed by parent group membership."
+    },
+    "/groups/{groupId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Expenses and partial settlements in integer paise. Balances are always computed dynamically from this collection."
+    }
+  }
+}

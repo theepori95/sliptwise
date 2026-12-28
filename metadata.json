@@ -1,0 +1,6 @@
+{
+  "name": "Splitwise Club",
+  "description": "Roommate expense splitter with integer paise math, four split modes, partial settlements, simplified debts, invite codes, and Firestore security rules.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

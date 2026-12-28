@@ -1,0 +1,250 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Global Hardened Primitives ----
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidInviteCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 12 && code.matches('^[A-Z0-9]+$');
+    }
+
+    function isGroupMember(groupId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/groups/$(groupId)) &&
+        request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberUids;
+    }
+
+    function isGroupAdmin(groupId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/groups/$(groupId)) &&
+        get(/databases/$(database)/documents/groups/$(groupId)).data.adminUid == request.auth.uid;
+    }
+
+    // ---- Validation Blueprints (called on both create and update) ----
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['displayName', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['displayName', 'email', 'createdAt']) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidGroup(data) {
+      return data.keys().hasAll(['name', 'currency', 'inviteCode', 'adminUid', 'memberUids', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'currency', 'inviteCode', 'adminUid', 'memberUids', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.currency == 'INR' &&
+        isValidInviteCode(data.inviteCode) &&
+        isValidId(data.adminUid) &&
+        data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 25 &&
+        data.memberUids[0] is string &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInviteLookup(data) {
+      return data.keys().hasAll(['groupId', 'adminUid', 'createdAt']) &&
+        data.keys().hasOnly(['groupId', 'adminUid', 'createdAt']) &&
+        isValidId(data.groupId) &&
+        isValidId(data.adminUid) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll(['name', 'role', 'joinedAt']) &&
+        data.keys().hasOnly(['name', 'role', 'joinedAt']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.role in ['admin', 'member'] &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll(['type', 'title', 'amountPaise', 'date', 'category', 'note', 'payerUid', 'splits', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['type', 'title', 'amountPaise', 'date', 'category', 'note', 'payerUid', 'splits', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        data.type in ['expense', 'settlement'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.amountPaise is int && data.amountPaise > 0 && data.amountPaise <= 1000000000 &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.category in ['food', 'rent', 'travel', 'utilities', 'other'] &&
+        data.note is string && data.note.size() <= 400 &&
+        isValidId(data.payerUid) &&
+        data.splits is list && data.splits.size() >= 1 && data.splits.size() <= 25 &&
+        data.splits[0] is map &&
+        data.splits[0].keys().hasAll(['uid', 'paise']) &&
+        data.splits[0].keys().hasOnly(['uid', 'paise']) &&
+        isValidId(data.splits[0].uid) &&
+        data.splits[0].paise is int &&
+        data.splits[0].paise >= 0 &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // ---- PII-Isolated User Profiles ----
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email']);
+      allow delete: if false;
+    }
+
+    // ---- Invite Code Point Lookup (no list queries allowed) ----
+    match /inviteCodes/{code} {
+      allow get: if isSignedIn() && isValidInviteCode(code);
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        isValidInviteCode(code) &&
+        isValidInviteLookup(incoming()) &&
+        incoming().adminUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        getAfter(/databases/$(database)/documents/groups/$(incoming().groupId)).data.adminUid == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/groups/$(incoming().groupId)).data.inviteCode == code;
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidInviteCode(code) && existing().adminUid == request.auth.uid;
+    }
+
+    // ---- Groups ----
+    match /groups/{groupId} {
+      allow get: if isSignedIn() && isValidId(groupId) && request.auth.uid in existing().memberUids;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow create: if isSignedIn() &&
+        isValidId(groupId) &&
+        isValidGroup(incoming()) &&
+        incoming().adminUid == request.auth.uid &&
+        incoming().memberUids.size() == 1 &&
+        request.auth.uid in incoming().memberUids &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(groupId) &&
+        isValidGroup(incoming()) &&
+        incoming().currency == existing().currency &&
+        incoming().inviteCode == existing().inviteCode &&
+        incoming().adminUid == existing().adminUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action 1: Admin renames group
+          (
+            existing().adminUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
+          ) ||
+          // Action 2: Authenticated user joins via invite code (must create member doc atomically)
+          (
+            !(request.auth.uid in existing().memberUids) &&
+            request.auth.uid in incoming().memberUids &&
+            incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+            incoming().memberUids.hasAll(existing().memberUids) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
+            existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid))
+          ) ||
+          // Action 3: Admin adds or removes a member
+          (
+            existing().adminUid == request.auth.uid &&
+            incoming().adminUid in incoming().memberUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(groupId) && existing().adminUid == request.auth.uid;
+
+      // ---- Group Members Subcollection ----
+      match /members/{memberUid} {
+        allow get, list: if isGroupMember(groupId);
+        allow create: if isSignedIn() &&
+          isValidId(groupId) &&
+          isValidId(memberUid) &&
+          isValidMember(incoming()) &&
+          incoming().joinedAt == request.time && (
+            // Group creator adds themselves as admin atomically during group creation
+            (
+              memberUid == request.auth.uid &&
+              incoming().role == 'admin' &&
+              getAfter(/databases/$(database)/documents/groups/$(groupId)).data.adminUid == request.auth.uid
+            ) ||
+            // Joining roommate adds themselves as member atomically
+            (
+              memberUid == request.auth.uid &&
+              incoming().role == 'member' &&
+              request.auth.uid in getAfter(/databases/$(database)/documents/groups/$(groupId)).data.memberUids
+            ) ||
+            // Admin adds a roommate member directly
+            (
+              isGroupAdmin(groupId) &&
+              incoming().role == 'member' &&
+              memberUid in getAfter(/databases/$(database)/documents/groups/$(groupId)).data.memberUids
+            )
+          );
+        allow update: if isSignedIn() &&
+          isValidId(groupId) &&
+          isValidId(memberUid) &&
+          isValidMember(incoming()) &&
+          incoming().joinedAt == existing().joinedAt &&
+          isGroupMember(groupId) && (
+            (memberUid == request.auth.uid && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['name'])) ||
+            (isGroupAdmin(groupId) && incoming().diff(existing()).affectedKeys().hasOnly(['name']))
+          );
+        allow delete: if isSignedIn() &&
+          isValidId(groupId) &&
+          isValidId(memberUid) &&
+          (isGroupAdmin(groupId) || memberUid == request.auth.uid);
+      }
+
+      // ---- Transactions Subcollection (balances are derived, never stored) ----
+      match /transactions/{txId} {
+        allow get, list: if isGroupMember(groupId);
+        allow create: if isSignedIn() &&
+          isValidId(groupId) &&
+          isValidId(txId) &&
+          isValidTransaction(incoming()) &&
+          isGroupMember(groupId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isSignedIn() &&
+          isValidId(groupId) &&
+          isValidId(txId) &&
+          isValidTransaction(incoming()) &&
+          isGroupMember(groupId) &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'type', 'title', 'amountPaise', 'date', 'category', 'note', 'payerUid', 'splits', 'updatedAt'
+          ]);
+        allow delete: if isSignedIn() &&
+          isValidId(groupId) &&
+          isValidId(txId) &&
+          isGroupMember(groupId);
+      }
+    }
+  }
+}
